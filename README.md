@@ -1,36 +1,70 @@
 # tickDay
 
-A simple, self-hosted goal tracker with list and calendar views. Built on Node.js and its native SQLite module, with no dependencies.
+Prosta aplikacja do śledzenia celów. Zapisujesz cel, opcjonalnie ustawiasz termin i odhaczasz, gdy jest zrobiony.
 
-## Quick Start
+![Lista celów](docs/screenshot.png)
 
-Requires **Node.js 22.13 or newer**.
+## Funkcje
+
+- Widok listy i kalendarza miesięcznego.
+- Cele z terminem albo bez, zaległe są wyróżnione.
+- Filtry, wyszukiwarka i pasek postępu.
+- Edycja na liście i cofanie usunięcia.
+- Eksport celów do pliku JSON.
+- Jasny i ciemny motyw, zgodnie z ustawieniami systemu.
+
+Interfejs jest po angielsku.
+
+## Uruchomienie
+
+Wymaga [Node.js](https://nodejs.org) 22.13 lub nowszego. Nie trzeba niczego instalować.
 
 ```bash
-npm start   # http://localhost:3000
+git clone https://github.com/kkamilll/tickdDay.git
+cd tickdDay
+npm start
+```
+
+Aplikacja działa pod adresem `http://localhost:3000`. Cele są zapisywane w pliku SQLite `goals.db`, tylko u Ciebie.
+
+## Konfiguracja
+
+Ustawienia podaje się jako zmienne środowiskowe.
+
+| Zmienna | Domyślnie | Opis |
+| --- | --- | --- |
+| `PORT` | `3000` | port HTTP |
+| `HOST` | `127.0.0.1`, a z hasłem `0.0.0.0` | interfejs, na którym nasłuchuje serwer |
+| `DB_PATH` | `./goals.db` | plik bazy danych |
+| `APP_PASSWORD` | brak | hasło dostępu (nazwa użytkownika może być dowolna) |
+| `TRUST_PROXY` | wyłączone | `1` tylko wtedy, gdy aplikacja działa za reverse proxy |
+
+## Wdrożenie na serwerze
+
+1. Ustaw silne `APP_PASSWORD`. Bez hasła aplikacja nie działa pod domeną.
+2. Udostępniaj ją tylko przez HTTPS, za reverse proxy lub na platformie hostingowej, i ustaw `TRUST_PROXY=1`.
+3. Wskaż w `DB_PATH` trwały dysk.
+
+Stan serwera sprawdza `GET /health`.
+
+## Rozwój
+
+```bash
 npm test
 ```
 
-## Configuration
+```
+server.js   API i serwer plików (Node.js, node:sqlite, bez zależności)
+public/     interfejs (HTML, CSS, JavaScript, bez frameworka)
+test/       testy (node:test)
+```
 
-Set through environment variables:
+Plany rozwoju są w [TODO.md](TODO.md).
 
-| Variable | Default | Description |
-| :--- | :--- | :--- |
-| `PORT` | `3000` | HTTP port |
-| `HOST` | `127.0.0.1`, or `0.0.0.0` when a password is set | Interface to listen on |
-| `DB_PATH` | `./goals.db` | SQLite database file |
-| `APP_PASSWORD` | none | Access password (any username works) |
-| `TRUST_PROXY` | off | Set to `1` only when running behind a reverse proxy |
+## Autor
 
-## Deployment
+[kkamilll](https://github.com/kkamilll)
 
-1. Set a strong `APP_PASSWORD`. Without one, the app does not accept requests made to a domain name.
-2. Serve it over HTTPS through a reverse proxy or hosting platform, and set `TRUST_PROXY=1`.
-3. Point `DB_PATH` to persistent storage.
+## Licencja
 
-Health check: `GET /health`.
-
-## License
-
-[MIT](LICENSE) © [Kamil](https://github.com/kkamilll)
+[MIT](LICENSE)

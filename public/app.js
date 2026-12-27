@@ -401,9 +401,17 @@
     }
   };
 
-  $('clear').onclick = async () => {
-    const doneCount = goals.filter(g => g.done).length;
-    if (!confirm(`Permanently delete all completed goals (${doneCount})?`)) return;
+  $('clear').onclick = () => {
+    const count = goals.filter(g => g.done).length;
+    $('confirmMsg').textContent = `${count} completed ${count === 1 ? 'goal' : 'goals'} will be permanently deleted.`;
+    $('confirm').showModal();
+  };
+
+  $('confirmCancel').onclick = () => $('confirm').close();
+  $('confirm').onclick = e => { if (e.target === e.currentTarget) e.currentTarget.close(); }; // backdrop click
+
+  $('confirmDelete').onclick = async () => {
+    $('confirm').close();
     try {
       await api('', 'DELETE');
       goals = goals.filter(g => !g.done);

@@ -70,6 +70,15 @@
     </footer>
   </main>
 
+  <dialog class="dialog" id="confirm" aria-labelledby="confirmTitle" aria-describedby="confirmMsg">
+    <h2 id="confirmTitle">Clear completed goals?</h2>
+    <p id="confirmMsg"></p>
+    <div class="dialog-actions">
+      <button type="button" class="dialog-btn" id="confirmCancel" autofocus>Cancel</button>
+      <button type="button" class="dialog-btn danger" id="confirmDelete">Delete</button>
+    </div>
+  </dialog>
+
   <div class="toast" id="toast" role="status">
     <span id="toastMsg"></span>
     <button type="button" class="toast-btn" id="toastAction" hidden>Undo</button>
