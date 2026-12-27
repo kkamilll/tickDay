@@ -1,5 +1,5 @@
 {
-  "name": "success-tracker",
+  "name": "tickday",
   "version": "1.0.0",
   "description": "Minimalist goal tracker with list and calendar views, built with Node.js and native SQLite.",
   "author": "Kamil (https://github.com/kkamilll)",
@@ -9,6 +9,7 @@
     "node": ">=22.13.0"
   },
   "scripts": {
-    "start": "node server.js"
+    "start": "node server.js",
+    "test": "node --test"
   }
 }

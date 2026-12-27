@@ -15,7 +15,6 @@
   let calMonth = nowInit.getMonth();
   let doneSectionOpen = false;
   let undatedOpen = false;
-  const openYears = new Set();
   const visibleLimits = new Map();
 
   // ---------- API ----------
@@ -30,7 +29,7 @@
       if (!res.ok) throw new Error(data.error || 'Request failed');
       return data;
     } catch (e) {
-      toast(e.message === 'Failed to fetch' ? 'Cannot reach server' : e.message, { error: true });
+      toast(e instanceof TypeError ? 'Cannot reach server' : e.message, { error: true });
       throw e;
     }
   }
@@ -38,10 +37,9 @@
   async function load() {
     try {
       goals = await api();
-      const newestYear = getDoneYears(goals.filter(g => g.done))[0];
-      if (newestYear && openYears.size === 0) openYears.add(newestYear);
-      render();
+      sortGoals();
     } catch {}
+    render();
   }
 
   function sortGoals() {
@@ -109,16 +107,6 @@
     if (days === 0) return { text: 'Today', overdue: false };
     if (days === 1) return { text: 'Tomorrow', overdue: false };
     return { text: fmt, overdue: false };
-  }
-
-  function goalYear(g) {
-    const raw = g.done_at || g.due_date || g.created_at || '';
-    return raw.slice(0, 4) || String(new Date().getFullYear());
-  }
-
-  function getDoneYears(doneGoals) {
-    const years = new Set(doneGoals.map(goalYear));
-    return [...years].sort((a, b) => b.localeCompare(a));
   }
 
   function setFilter(next) {
@@ -330,7 +318,7 @@
 
     if (filter === 'done') {
       if (!doneGoals.length) return appendEmpty(list, 'No completed goals yet.');
-      renderDoneByYear(list, doneGoals);
+      appendPaginated(list, doneGoals, 'done');
       return;
     }
 
@@ -346,56 +334,16 @@
 
       const toggle = createGroupToggle('Completed', doneGoals.length, doneSectionOpen, () => {
         doneSectionOpen = !doneSectionOpen;
-        if (doneSectionOpen && openYears.size === 0) {
-          const newest = getDoneYears(doneGoals)[0];
-          if (newest) openYears.add(newest);
-        }
         render();
       });
       wrap.append(toggle);
 
       if (doneSectionOpen) {
         const inner = document.createElement('ul');
-        renderDoneByYear(inner, doneGoals);
+        appendPaginated(inner, doneGoals, 'done');
         wrap.append(inner);
       }
       list.append(wrap);
-    }
-  }
-
-  function renderDoneByYear(container, doneGoals) {
-    const byYear = new Map();
-    for (const g of doneGoals) {
-      const y = goalYear(g);
-      if (!byYear.has(y)) byYear.set(y, []);
-      byYear.get(y).push(g);
-    }
-    const years = [...byYear.keys()].sort((a, b) => b.localeCompare(a));
-
-    if (years.length === 1 && filter === 'all') {
-      appendPaginated(container, byYear.get(years[0]), `year-${years[0]}`);
-      return;
-    }
-
-    for (const y of years) {
-      const items = byYear.get(y);
-      const isOpen = openYears.has(y);
-      const holder = document.createElement('li');
-
-      const toggle = createGroupToggle(y, items.length, isOpen, () => {
-        if (openYears.has(y)) openYears.delete(y);
-        else openYears.add(y);
-        render();
-      });
-      holder.append(toggle);
-
-      if (isOpen) {
-        const sub = document.createElement('ul');
-        sub.className = 'year-group';
-        appendPaginated(sub, items, `year-${y}`);
-        holder.append(sub);
-      }
-      container.append(holder);
     }
   }
 
@@ -585,7 +533,6 @@
       const updated = await api('/' + id, 'PATCH', data);
       const idx = goals.findIndex(x => x.id === id);
       if (idx !== -1) goals[idx] = updated;
-      if (updated.done) openYears.add(goalYear(updated));
       sortGoals();
       render();
     } catch {
@@ -642,7 +589,7 @@
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
-    a.download = `successtracker-goals-${formatYmd(new Date())}.json`;
+    a.download = `tickday-goals-${formatYmd(new Date())}.json`;
     a.click();
     URL.revokeObjectURL(url);
   };
@@ -698,6 +645,5 @@
   };
 
   syncViewUI();
-  render();
   load();
 })();

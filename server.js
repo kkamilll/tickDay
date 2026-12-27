@@ -1,16 +1,20 @@
 const http = require('node:http');
 const fs = require('node:fs');
 const path = require('node:path');
+const net = require('node:net');
 const crypto = require('node:crypto');
 const { DatabaseSync } = require('node:sqlite');
 
 const PORT = Number(process.env.PORT) || 3000;
-const HOST = process.env.HOST || '0.0.0.0';
-const PUBLIC_DIR = path.resolve(__dirname, 'public');
 const DB_PATH = path.resolve(process.env.DB_PATH || path.join(__dirname, 'goals.db'));
 const APP_PASSWORD = process.env.APP_PASSWORD || '';
+// Without a password the app is reachable only from this machine, unless HOST says otherwise.
+const HOST = process.env.HOST || (APP_PASSWORD ? '0.0.0.0' : '127.0.0.1');
+// Enable only behind a reverse proxy: X-Forwarded-* headers can be forged by direct clients.
+const TRUST_PROXY = process.env.TRUST_PROXY === '1';
 const MAX_TEXT = 200;
 const MAX_GOALS = 50_000;
+const MAX_BODY = 10_000;
 
 // ---------- Database ----------
 fs.mkdirSync(path.dirname(DB_PATH), { recursive: true, mode: 0o700 });
@@ -27,19 +31,10 @@ db.exec(`
     created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP,
     done_at    TEXT
   );
-  CREATE INDEX IF NOT EXISTS idx_goals_active ON goals (done, due_date, id DESC);
-  CREATE INDEX IF NOT EXISTS idx_goals_done ON goals (done, done_at DESC, id DESC);
 `);
-if (!db.prepare('PRAGMA table_info(goals)').all().some(c => c.name === 'due_date')) {
-  db.exec('ALTER TABLE goals ADD COLUMN due_date TEXT');
-}
 
 const q = {
-  list: db.prepare(`SELECT * FROM goals ORDER BY done,
-    CASE WHEN done = 0 THEN due_date IS NULL END,
-    CASE WHEN done = 0 THEN due_date END ASC,
-    CASE WHEN done = 1 THEN done_at END DESC,
-    id DESC`),
+  list: db.prepare('SELECT * FROM goals'),
   count: db.prepare('SELECT COUNT(*) AS n FROM goals'),
   get: db.prepare('SELECT * FROM goals WHERE id = ?'),
   insert: db.prepare('INSERT INTO goals (text, due_date) VALUES (?, ?)'),
@@ -75,19 +70,24 @@ const AUTH_WINDOW_MS = 5 * 60 * 1000;
 const AUTH_MAX_FAILS = 10;
 const authFailures = new Map();
 
-function isPrivateIp(ip) {
-  return /^(127\.|10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.|::1$|fc|fd|::ffff:(127\.|10\.|192\.168\.|172\.(1[6-9]|2\d|3[01])\.))/.test(ip);
+function clientIp(req) {
+  const forwarded = TRUST_PROXY && req.headers['x-forwarded-for'];
+  return (forwarded && forwarded.split(',').pop().trim()) || req.socket.remoteAddress || 'unknown';
 }
 
-function clientIp(req) {
-  const remote = req.socket.remoteAddress || 'unknown';
-  const fwd = req.headers['x-forwarded-for'];
-  if (isPrivateIp(remote) && typeof fwd === 'string' && fwd) {
-    const parts = fwd.split(',').map(s => s.trim()).filter(Boolean);
-    if (parts.length) return parts[parts.length - 1];
+// Blocks DNS rebinding: a hostile domain pointed at 127.0.0.1 could otherwise use a passwordless instance.
+function checkHost(req) {
+  if (APP_PASSWORD) return;
+  let name = '';
+  try { name = new URL(`http://${req.headers.host}`).hostname.replace(/^\[|\]$/g, ''); } catch { }
+  if (name !== 'localhost' && !net.isIP(name)) {
+    throw new HttpError(403, 'Set APP_PASSWORD to use the app under a domain name');
   }
-  return remote;
 }
+
+const unauthorized = () => new HttpError(401, 'Authentication required', {
+  'WWW-Authenticate': 'Basic realm="tickDay", charset="UTF-8"',
+});
 
 function checkAuth(req) {
   if (!APP_PASSWORD) return;
@@ -98,7 +98,9 @@ function checkAuth(req) {
     throw new HttpError(429, 'Too many failed login attempts. Try again in a few minutes.');
   }
 
-  const header = req.headers.authorization || '';
+  // A request without credentials is the browser's normal first step, not a failed attempt.
+  const header = req.headers.authorization;
+  if (!header) throw unauthorized();
   if (header.length <= 1024 && header.startsWith('Basic ')) {
     const decoded = Buffer.from(header.slice(6), 'base64').toString('utf8');
     const sep = decoded.indexOf(':');
@@ -116,29 +118,20 @@ function checkAuth(req) {
   const prev = entry && now < entry.resetAt ? entry.count : 0;
   authFailures.set(ip, { count: prev + 1, resetAt: now + AUTH_WINDOW_MS });
 
-  throw new HttpError(401, 'Authentication required', {
-    'WWW-Authenticate': 'Basic realm="SuccessTracker", charset="UTF-8"',
-  });
+  throw unauthorized();
 }
 
 function checkCsrf(req) {
   if (req.method === 'GET' || req.method === 'HEAD') return;
-  const sfs = req.headers['sec-fetch-site'];
-  if (sfs && sfs !== 'same-origin' && sfs !== 'none') {
-    throw new HttpError(403, 'Cross-site request blocked');
+  // Browsers send Sec-Fetch-Site over HTTPS and on localhost; Origin covers plain HTTP.
+  const site = req.headers['sec-fetch-site'];
+  if (site) {
+    if (site !== 'same-origin') throw new HttpError(403, 'Cross-site request blocked');
+    return;
   }
-  const origin = req.headers.origin;
-  const host = req.headers.host;
-  if (origin && host) {
-    let originHost;
-    try { originHost = new URL(origin).host; } catch { throw new HttpError(403, 'Invalid Origin header'); }
-    const remote = req.socket.remoteAddress || '';
-    const fwdHost = isPrivateIp(remote) && typeof req.headers['x-forwarded-host'] === 'string'
-      ? req.headers['x-forwarded-host'].split(',')[0].trim()
-      : '';
-    if (originHost !== host && (!fwdHost || originHost !== fwdHost)) {
-      throw new HttpError(403, 'Origin mismatch');
-    }
+  const { origin, host } = req.headers;
+  if (origin && origin !== `http://${host}` && origin !== `https://${host}`) {
+    throw new HttpError(403, 'Cross-site request blocked');
   }
 }
 
@@ -152,42 +145,26 @@ const send = (res, status, data, extraHeaders = {}) => {
   res.end(JSON.stringify(data));
 };
 
-const readBody = req => new Promise((resolve, reject) => {
-  const ct = (req.headers['content-type'] || '').split(';')[0].trim().toLowerCase();
-  if (ct !== 'application/json') {
-    reject(new HttpError(415, 'Content-Type must be application/json'));
-    req.resume();
-    return;
+async function readBody(req) {
+  const type = (req.headers['content-type'] || '').split(';')[0].trim().toLowerCase();
+  if (type !== 'application/json') throw new HttpError(415, 'Content-Type must be application/json');
+
+  const chunks = [];
+  let size = 0;
+  // destroyOnReturn: false keeps the socket open long enough to send the 413 response.
+  for await (const chunk of req.iterator({ destroyOnReturn: false })) {
+    size += chunk.length;
+    if (size > MAX_BODY) throw new HttpError(413, 'Payload too large', { Connection: 'close' });
+    chunks.push(chunk);
   }
-  req.setEncoding('utf8');
-  let raw = '';
-  let done = false;
-  req.on('data', chunk => {
-    if (done) return;
-    raw += chunk;
-    if (Buffer.byteLength(raw, 'utf8') > 10_000) {
-      done = true;
-      reject(new HttpError(413, 'Payload too large'));
-      req.destroy();
-    }
-  });
-  req.on('error', () => {
-    if (!done) { done = true; reject(new HttpError(400, 'Connection error')); }
-  });
-  req.on('end', () => {
-    if (done) return;
-    done = true;
-    try {
-      const parsed = raw ? JSON.parse(raw) : {};
-      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
-        return reject(new HttpError(400, 'Expected a JSON object'));
-      }
-      resolve(parsed);
-    } catch {
-      reject(new HttpError(400, 'Invalid JSON'));
-    }
-  });
-});
+
+  let body;
+  try { body = JSON.parse(Buffer.concat(chunks).toString('utf8')); } catch { throw new HttpError(400, 'Invalid JSON'); }
+  if (!body || typeof body !== 'object' || Array.isArray(body)) {
+    throw new HttpError(400, 'Expected a JSON object');
+  }
+  return body;
+}
 
 const cleanText = v => {
   if (typeof v !== 'string' || !v.trim()) throw new HttpError(400, 'Goal text is required');
@@ -220,7 +197,7 @@ async function handleApi(req, res, url) {
   if (!m) throw new HttpError(404, 'Not found');
   const id = m[1] ? Number(m[1]) : null;
 
-  if (!id) {
+  if (id === null) {
     if (req.method === 'GET') return send(res, 200, q.list.all().map(toApi));
     if (req.method === 'POST') {
       if (q.count.get().n >= MAX_GOALS) {
@@ -256,47 +233,24 @@ async function handleApi(req, res, url) {
 }
 
 // ---------- Static Files ----------
-const MIME = {
-  '.html': 'text/html; charset=utf-8',
-  '.css': 'text/css; charset=utf-8',
-  '.js': 'text/javascript; charset=utf-8',
-  '.svg': 'image/svg+xml',
-  '.ico': 'image/x-icon',
+// Fixed list instead of path resolution, so no other file can ever be served.
+const STATIC = {
+  '/': ['index.html', 'text/html'],
+  '/style.css': ['style.css', 'text/css'],
+  '/app.js': ['app.js', 'text/javascript'],
 };
 
 function serveStatic(req, res, url) {
-  if (req.method !== 'GET' && req.method !== 'HEAD') {
-    throw new HttpError(405, 'Method not allowed');
-  }
-  let decoded;
-  try {
-    decoded = url.pathname === '/' ? '/index.html' : decodeURIComponent(url.pathname);
-  } catch {
-    throw new HttpError(400, 'Malformed URL');
-  }
-  if (decoded.includes('\0')) throw new HttpError(400, 'Malformed URL');
-  const file = path.resolve(PUBLIC_DIR, '.' + decoded);
-  if (file !== PUBLIC_DIR && !file.startsWith(PUBLIC_DIR + path.sep)) {
-    throw new HttpError(403, 'Forbidden');
-  }
-  let stat;
-  try { stat = fs.statSync(file); } catch { throw new HttpError(404, 'Not found'); }
-  if (!stat.isFile()) throw new HttpError(404, 'Not found');
-
+  if (!Object.hasOwn(STATIC, url.pathname)) throw new HttpError(404, 'Not found');
+  if (req.method !== 'GET' && req.method !== 'HEAD') throw new HttpError(405, 'Method not allowed');
+  const [file, type] = STATIC[url.pathname];
+  const content = fs.readFileSync(path.join(__dirname, 'public', file));
   res.writeHead(200, {
     ...SEC_HEADERS,
     'Cache-Control': 'no-cache',
-    'Content-Type': MIME[path.extname(file)] || 'application/octet-stream',
+    'Content-Type': `${type}; charset=utf-8`,
   });
-  if (req.method === 'HEAD') return res.end();
-  const stream = fs.createReadStream(file);
-  stream.on('error', err => {
-    console.error(err);
-    if (!res.headersSent) send(res, 500, { error: 'Internal server error' });
-    else res.destroy();
-  });
-  res.on('close', () => stream.destroy());
-  stream.pipe(res);
+  res.end(content);
 }
 
 // ---------- Server ----------
@@ -311,14 +265,11 @@ const server = http.createServer(async (req, res) => {
     if (url.pathname === '/health' && (req.method === 'GET' || req.method === 'HEAD')) {
       return send(res, 200, { ok: true });
     }
+    if (TRUST_PROXY && req.headers['x-forwarded-proto'] === 'https') {
+      res.setHeader('Strict-Transport-Security', 'max-age=31536000');
+    }
+    checkHost(req);
     checkAuth(req);
-    if (req.headers['x-forwarded-proto'] === 'https') {
-      res.setHeader('Strict-Transport-Security', 'max-age=31536000; includeSubDomains');
-    }
-    if (url.pathname === '/favicon.ico') {
-      res.writeHead(204, SEC_HEADERS);
-      return res.end();
-    }
     if (url.pathname.startsWith('/api/')) await handleApi(req, res, url);
     else serveStatic(req, res, url);
   } catch (e) {
@@ -333,19 +284,23 @@ const server = http.createServer(async (req, res) => {
 server.headersTimeout = 10_000;
 server.requestTimeout = 15_000;
 
-server.listen(PORT, HOST, () => {
-  console.log(`SuccessTracker running at http://localhost:${PORT}`);
-});
-
-let shuttingDown = false;
-for (const sig of ['SIGINT', 'SIGTERM']) {
-  process.on(sig, () => {
-    if (shuttingDown) return;
-    shuttingDown = true;
-    server.close(() => {
-      db.close();
-      process.exit(0);
-    });
-    setTimeout(() => process.exit(1), 5000).unref();
+function shutdown() {
+  server.close(() => {
+    db.close();
+    process.exit(0);
   });
+  setTimeout(() => process.exit(1), 5000).unref();
 }
+
+if (require.main === module) {
+  server.listen(PORT, HOST, () => {
+    console.log(`tickDay running at http://localhost:${PORT}`);
+    if (!APP_PASSWORD && !['127.0.0.1', '::1', 'localhost'].includes(HOST)) {
+      console.warn('Warning: APP_PASSWORD is not set, anyone on the network can read and edit your goals.');
+    }
+  });
+  process.once('SIGINT', shutdown);
+  process.once('SIGTERM', shutdown);
+}
+
+module.exports = { server, db };

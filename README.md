@@ -1,41 +1,36 @@
-# SuccessTracker
+# tickDay
 
-Minimalist goal-tracking web application built with Node.js and the native SQLite module (`node:sqlite`), with zero external dependencies.
-
-## Features
-
-- Dual view: classic list (with collapsible yearly archives and search) and monthly calendar
-- Daily scheduled goals alongside undated general goals
-- Inline editing, undo on delete, progress tracking, and one-click JSON backup export
-- Automatic light/dark theme and optional HTTP Basic Authentication
+A simple, self-hosted goal tracker with list and calendar views. Built on Node.js and its native SQLite module, with no dependencies.
 
 ## Quick Start
 
-Requires **Node.js >= 22.13**.
+Requires **Node.js 22.13 or newer**.
 
 ```bash
-npm start
+npm start   # http://localhost:3000
+npm test
 ```
-
-The server listens on `http://localhost:3000` by default (health check endpoint: `GET /health`).
 
 ## Configuration
 
+Set through environment variables:
+
 | Variable | Default | Description |
 | :--- | :--- | :--- |
-| `PORT` | `3000` | HTTP server port |
-| `HOST` | `0.0.0.0` | Network interface to bind |
-| `DB_PATH` | `./goals.db` | Path to the SQLite database file |
-| `APP_PASSWORD` | none | Access password (recommended for public deployments) |
+| `PORT` | `3000` | HTTP port |
+| `HOST` | `127.0.0.1`, or `0.0.0.0` when a password is set | Interface to listen on |
+| `DB_PATH` | `./goals.db` | SQLite database file |
+| `APP_PASSWORD` | none | Access password (any username works) |
+| `TRUST_PROXY` | off | Set to `1` only when running behind a reverse proxy |
 
 ## Deployment
 
-SuccessTracker runs directly via `npm start` on any VPS or Node.js PaaS with persistent disk storage (such as Render, Railway, or Fly.io):
+1. Set a strong `APP_PASSWORD`. Without one, the app does not accept requests made to a domain name.
+2. Serve it over HTTPS through a reverse proxy or hosting platform, and set `TRUST_PROXY=1`.
+3. Point `DB_PATH` to persistent storage.
 
-1. Set a strong password in `APP_PASSWORD`.
-2. Point `DB_PATH` to a persistent volume path when deploying on container platforms.
-3. Serve the application exclusively over HTTPS.
+Health check: `GET /health`.
 
 ## License
 
-Released under the [MIT License](LICENSE). Author: [Kamil](https://github.com/kkamilll).
+[MIT](LICENSE) © [Kamil](https://github.com/kkamilll)
