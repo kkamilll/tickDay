@@ -4,6 +4,7 @@ const fs = require('node:fs');
 const http = require('node:http');
 const os = require('node:os');
 const path = require('node:path');
+const net = require('node:net');
 
 const SERVER = require.resolve('../server.js');
 
@@ -41,7 +42,7 @@ async function start(env = {}) {
     db.close();
     fs.rmSync(dir, { recursive: true, force: true });
   };
-  return { request, stop };
+  return { request, stop, port };
 }
 
 const basic = password => ({ Authorization: `Basic ${Buffer.from(`user:${password}`).toString('base64')}` });
@@ -91,6 +92,34 @@ describe('without a password', () => {
     const ids = (await app.request('GET', '/api/goals')).body.map(g => g.id);
     assert.ok(ids.includes(active.id));
     assert.ok(!ids.includes(done.id));
+  });
+
+  // Sends a PATCH whose body arrives only after `meanwhile` has finished.
+  const slowPatch = async (id, body, meanwhile) => {
+    const payload = JSON.stringify(body);
+    const socket = net.connect(app.port, '127.0.0.1');
+    let response = '';
+    socket.setEncoding('utf8').on('data', chunk => { response += chunk; });
+    const closed = new Promise(resolve => socket.on('close', resolve));
+    socket.write(`PATCH /api/goals/${id} HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n`
+      + `Content-Type: application/json\r\nContent-Length: ${payload.length}\r\n\r\n`);
+    await new Promise(resolve => setTimeout(resolve, 50));
+    await meanwhile();
+    socket.write(payload);
+    await closed;
+    return Number(response.split(' ')[1]);
+  };
+
+  test('concurrent updates do not overwrite each other', async () => {
+    const { id } = await add('before');
+    const url = `/api/goals/${id}`;
+    const status = await slowPatch(id, { done: true }, () => app.request('PATCH', url, { body: { text: 'after' } }));
+    assert.equal(status, 200);
+    const goal = (await app.request('GET', '/api/goals')).body.find(g => g.id === id);
+    assert.equal(goal.text, 'after');
+    assert.equal(goal.done, true);
+
+    assert.equal(await slowPatch(id, { done: false }, () => app.request('DELETE', url)), 404);
   });
 
   test('rejects invalid input', async () => {
@@ -174,5 +203,10 @@ describe('with a password', () => {
     for (let i = 0; i < 10; i++) await get('wrong', `9.9.9.${i}, 1.1.1.1`);
     assert.equal((await get('secret', '1.1.1.1')).status, 429);
     assert.equal((await get('secret', '2.2.2.2')).status, 200);
+
+    // Addresses from one IPv6 /64 network share the limit, other networks do not
+    for (let i = 1; i <= 10; i++) await get('wrong', `2001:db8::${i}`);
+    assert.equal((await get('secret', '2001:db8:0:0:ffff::1')).status, 429);
+    assert.equal((await get('secret', '2001:db8:0:1::1')).status, 200);
   });
 });

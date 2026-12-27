@@ -49,6 +49,7 @@ const toApi = r => ({ ...r, done: !!r.done });
 const SEC_HEADERS = {
   'X-Content-Type-Options': 'nosniff',
   'X-Frame-Options': 'DENY',
+  'Cross-Origin-Resource-Policy': 'same-origin',
   'Referrer-Policy': 'no-referrer',
   'Permissions-Policy': 'camera=(), microphone=(), geolocation=()',
   'Content-Security-Policy': "default-src 'self'; img-src 'self' data:; style-src 'self'; script-src 'self'; connect-src 'self'; base-uri 'none'; form-action 'self'; frame-ancestors 'none'",
@@ -75,6 +76,14 @@ function clientIp(req) {
   return (forwarded && forwarded.split(',').pop().trim()) || req.socket.remoteAddress || 'unknown';
 }
 
+// One IPv6 user usually controls a whole /64 network, so all of it counts as a single client.
+function rateLimitKey(ip) {
+  if (!net.isIPv6(ip) || ip.includes('.')) return ip;
+  const [head, tail] = ip.split('::').map(part => part.split(':').filter(Boolean));
+  const groups = tail ? [...head, ...Array(8 - head.length - tail.length).fill('0'), ...tail] : head;
+  return groups.slice(0, 4).map(g => parseInt(g, 16).toString(16)).join(':');
+}
+
 // Blocks DNS rebinding: a hostile domain pointed at 127.0.0.1 could otherwise use a passwordless instance.
 function checkHost(req) {
   if (APP_PASSWORD) return;
@@ -91,9 +100,9 @@ const unauthorized = () => new HttpError(401, 'Authentication required', {
 
 function checkAuth(req) {
   if (!APP_PASSWORD) return;
-  const ip = clientIp(req);
+  const client = rateLimitKey(clientIp(req));
   const now = Date.now();
-  const entry = authFailures.get(ip);
+  const entry = authFailures.get(client);
   if (entry && now < entry.resetAt && entry.count >= AUTH_MAX_FAILS) {
     throw new HttpError(429, 'Too many failed login attempts. Try again in a few minutes.');
   }
@@ -106,7 +115,7 @@ function checkAuth(req) {
     const sep = decoded.indexOf(':');
     const pass = sep >= 0 ? decoded.slice(sep + 1) : '';
     if (safeEqual(pass, APP_PASSWORD)) {
-      authFailures.delete(ip);
+      authFailures.delete(client);
       return;
     }
   }
@@ -116,7 +125,7 @@ function checkAuth(req) {
     if (authFailures.size >= 1000) authFailures.delete(authFailures.keys().next().value);
   }
   const prev = entry && now < entry.resetAt ? entry.count : 0;
-  authFailures.set(ip, { count: prev + 1, resetAt: now + AUTH_WINDOW_MS });
+  authFailures.set(client, { count: prev + 1, resetAt: now + AUTH_WINDOW_MS });
 
   throw unauthorized();
 }
@@ -200,10 +209,10 @@ async function handleApi(req, res, url) {
   if (id === null) {
     if (req.method === 'GET') return send(res, 200, q.list.all().map(toApi));
     if (req.method === 'POST') {
+      const b = await readBody(req);
       if (q.count.get().n >= MAX_GOALS) {
         throw new HttpError(400, `Maximum limit of ${MAX_GOALS} goals reached`);
       }
-      const b = await readBody(req);
       const r = q.insert.run(cleanText(b.text), cleanDate(b.due_date));
       return send(res, 201, toApi(q.get.get(Number(r.lastInsertRowid))));
     }
@@ -214,11 +223,11 @@ async function handleApi(req, res, url) {
     throw new HttpError(405, 'Method not allowed');
   }
 
-  const goal = q.get.get(id);
-  if (!goal) throw new HttpError(404, 'Goal not found');
-
   if (req.method === 'PATCH') {
     const b = await readBody(req);
+    // Read the goal only after the body has arrived: it may have changed or been deleted meanwhile.
+    const goal = q.get.get(id);
+    if (!goal) throw new HttpError(404, 'Goal not found');
     const text = 'text' in b ? cleanText(b.text) : goal.text;
     const due = 'due_date' in b ? cleanDate(b.due_date) : goal.due_date;
     const done = 'done' in b ? cleanDone(b.done) : goal.done;
@@ -226,7 +235,7 @@ async function handleApi(req, res, url) {
     return send(res, 200, toApi(q.get.get(id)));
   }
   if (req.method === 'DELETE') {
-    q.remove.run(id);
+    if (!q.remove.run(id).changes) throw new HttpError(404, 'Goal not found');
     return send(res, 200, { ok: true });
   }
   throw new HttpError(405, 'Method not allowed');
@@ -273,6 +282,7 @@ const server = http.createServer(async (req, res) => {
     if (url.pathname.startsWith('/api/')) await handleApi(req, res, url);
     else serveStatic(req, res, url);
   } catch (e) {
+    if (req.destroyed && !req.complete) return; // client disconnected mid-request
     const status = e.status || 500;
     if (status === 500) console.error(e);
     if (!res.headersSent) {

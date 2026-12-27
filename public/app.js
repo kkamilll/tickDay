@@ -2,19 +2,22 @@
   const $ = id => document.getElementById(id);
   const PAGE_SIZE = 50;
 
+  function el(tag, props = {}, ...children) {
+    const node = Object.assign(document.createElement(tag), props);
+    node.append(...children);
+    return node;
+  }
+
   const formatYmd = d =>
     `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
 
-  const nowInit = new Date();
   let goals = [];
   let view = localStorage.getItem('st_view') === 'calendar' ? 'calendar' : 'list';
   let filter = 'all';
   let searchQuery = '';
-  let selectedDate = formatYmd(nowInit);
-  let calYear = nowInit.getFullYear();
-  let calMonth = nowInit.getMonth();
-  let doneSectionOpen = false;
-  let undatedOpen = false;
+  let selectedDate = formatYmd(new Date());
+  let calMonth = startOfMonth(new Date());
+  const openGroups = new Set();
   const visibleLimits = new Map();
 
   // ---------- API ----------
@@ -42,47 +45,30 @@
     render();
   }
 
+  // Active goals first (nearest due date, undated last), then completed ones (most recent first).
   function sortGoals() {
-    goals.sort((a, b) => {
-      if (a.done !== b.done) return a.done - b.done;
-      if (!a.done) {
-        const aNull = a.due_date ? 0 : 1;
-        const bNull = b.due_date ? 0 : 1;
-        if (aNull !== bNull) return aNull - bNull;
-        if (a.due_date !== b.due_date) return a.due_date < b.due_date ? -1 : 1;
-        return b.id - a.id;
-      }
-      const aDone = a.done_at || '';
-      const bDone = b.done_at || '';
-      if (aDone !== bDone) return aDone > bDone ? -1 : 1;
-      return b.id - a.id;
-    });
+    const compare = (x, y) => (x < y ? -1 : x > y ? 1 : 0);
+    goals.sort((a, b) =>
+      a.done - b.done ||
+      (a.done
+        ? compare(b.done_at || '', a.done_at || '')
+        : compare(a.due_date || '9999-99-99', b.due_date || '9999-99-99')) ||
+      b.id - a.id);
   }
 
   // ---------- Toast (with Undo support) ----------
   let toastTimer;
-  function toast(msg, { error = false, actionText = '', onAction = null, duration = 3500 } = {}) {
+  function toast(msg, { error = false, onUndo = null } = {}) {
     const t = $('toast');
-    const actionBtn = $('toastAction');
+    const hide = () => t.classList.remove('show');
     $('toastMsg').textContent = msg;
     t.classList.toggle('error', error);
-
-    if (actionText && onAction) {
-      actionBtn.textContent = actionText;
-      actionBtn.hidden = false;
-      actionBtn.onclick = async () => {
-        t.classList.remove('show');
-        clearTimeout(toastTimer);
-        await onAction();
-      };
-    } else {
-      actionBtn.hidden = true;
-      actionBtn.onclick = null;
-    }
+    $('toastAction').hidden = !onUndo;
+    $('toastAction').onclick = () => { hide(); onUndo(); };
 
     t.classList.add('show');
     clearTimeout(toastTimer);
-    toastTimer = setTimeout(() => t.classList.remove('show'), duration);
+    toastTimer = setTimeout(hide, onUndo ? 5000 : 3500);
   }
 
   // ---------- Dates & Helpers ----------
@@ -91,22 +77,28 @@
     return new Date(y, m - 1, d);
   }
 
+  function startOfMonth(date) {
+    return new Date(date.getFullYear(), date.getMonth(), 1);
+  }
+
+  function daysFromToday(date) {
+    return Math.round((date - parseLocalDate(formatYmd(new Date()))) / 86400000);
+  }
+
+  // Adds the year only when it differs from the current one.
+  function formatDate(date, opts) {
+    const year = date.getFullYear() === new Date().getFullYear() ? {} : { year: 'numeric' };
+    return date.toLocaleDateString('en-US', { ...opts, ...year });
+  }
+
   function dueInfo(g) {
     if (!g.due_date) return null;
-    const target = parseLocalDate(g.due_date);
-    const now = new Date();
-    const today = new Date(now.getFullYear(), now.getMonth(), now.getDate());
-    const days = Math.round((target - today) / 86400000);
-    const sameYear = target.getFullYear() === today.getFullYear();
-    const opts = sameYear
-      ? { month: 'short', day: 'numeric' }
-      : { month: 'short', day: 'numeric', year: 'numeric' };
-    const fmt = target.toLocaleDateString('en-US', opts);
-    if (g.done) return { text: fmt, overdue: false };
-    if (days < 0) return { text: `Overdue · ${fmt}`, overdue: true };
-    if (days === 0) return { text: 'Today', overdue: false };
-    if (days === 1) return { text: 'Tomorrow', overdue: false };
-    return { text: fmt, overdue: false };
+    const date = parseLocalDate(g.due_date);
+    const days = daysFromToday(date);
+    const text = formatDate(date, { month: 'short', day: 'numeric' });
+    if (g.done) return { text, overdue: false };
+    if (days < 0) return { text: `Overdue · ${text}`, overdue: true };
+    return { text: { 0: 'Today', 1: 'Tomorrow' }[days] || text, overdue: false };
   }
 
   function setFilter(next) {
@@ -137,105 +129,69 @@
   }
 
   // ---------- Calendar ----------
-  function renderCalendar(todayYmd) {
-    const first = new Date(calYear, calMonth, 1);
-    $('calTitle').textContent = first.toLocaleDateString('en-US', { month: 'long', year: 'numeric' });
-
-    const todayDate = parseLocalDate(todayYmd);
-    const onToday =
-      selectedDate === todayYmd &&
-      calYear === todayDate.getFullYear() &&
-      calMonth === todayDate.getMonth();
-    $('todayBtn').hidden = onToday;
-
-    const byDate = new Map();
-    for (const g of goals) {
-      if (!g.due_date) continue;
-      let bucket = byDate.get(g.due_date);
-      if (!bucket) { bucket = []; byDate.set(g.due_date, bucket); }
-      bucket.push(g);
-    }
-
-    const startOffset = (first.getDay() + 6) % 7; // Mon = 0 ... Sun = 6
-    const daysInMonth = new Date(calYear, calMonth + 1, 0).getDate();
-    const totalCells = Math.ceil((startOffset + daysInMonth) / 7) * 7;
-
-    const grid = $('calGrid');
-    grid.innerHTML = '';
-
-    for (let i = 0; i < totalCells; i++) {
-      const cellDate = new Date(calYear, calMonth, 1 - startOffset + i);
-      const ymd = formatYmd(cellDate);
-      const inMonth = cellDate.getMonth() === calMonth;
-
-      const btn = document.createElement('button');
-      btn.type = 'button';
-      btn.className = 'cal-day';
-      if (!inMonth) btn.classList.add('outside');
-      if (ymd === todayYmd) btn.classList.add('today');
-      if (ymd === selectedDate) btn.classList.add('selected');
-
-      const num = document.createElement('span');
-      num.textContent = cellDate.getDate();
-
-      const dots = document.createElement('span');
-      dots.className = 'cal-dots';
-      const dayGoals = byDate.get(ymd) || [];
-      if (dayGoals.length) {
-        const order = { overdue: 0, active: 1, done: 2 };
-        const statuses = dayGoals
-          .map(g => (g.done ? 'done' : ymd < todayYmd ? 'overdue' : 'active'))
-          .sort((a, b) => order[a] - order[b])
-          .slice(0, 3);
-        for (const st of statuses) {
-          const dot = document.createElement('span');
-          dot.className = 'dot' + (st === 'done' ? ' done' : st === 'overdue' ? ' overdue' : '');
-          dots.append(dot);
-        }
-      }
-
-      btn.append(num, dots);
-      btn.onclick = () => {
-        selectedDate = ymd;
-        calYear = cellDate.getFullYear();
-        calMonth = cellDate.getMonth();
-        $('due').value = selectedDate;
-        render();
-      };
-      grid.append(btn);
-    }
+  function selectDate(ymd) {
+    selectedDate = ymd;
+    calMonth = startOfMonth(parseLocalDate(ymd));
+    $('due').value = ymd;
   }
 
-  function formatDayHeading(ymd, todayYmd) {
-    const d = parseLocalDate(ymd);
-    const today = parseLocalDate(todayYmd);
-    const diff = Math.round((d - today) / 86400000);
-    const full = d.toLocaleDateString('en-US', {
-      weekday: 'long',
-      month: 'long',
-      day: 'numeric',
-      ...(d.getFullYear() !== today.getFullYear() ? { year: 'numeric' } : {}),
-    });
-    if (diff === 0) return `Today · ${full}`;
-    if (diff === 1) return `Tomorrow · ${full}`;
-    if (diff === -1) return `Yesterday · ${full}`;
-    return full;
+  function shiftMonth(delta) {
+    calMonth = new Date(calMonth.getFullYear(), calMonth.getMonth() + delta, 1);
+    render();
+  }
+
+  function renderCalendar() {
+    const today = formatYmd(new Date());
+    const year = calMonth.getFullYear();
+    const month = calMonth.getMonth();
+    $('calTitle').textContent = calMonth.toLocaleDateString('en-US', { month: 'long', year: 'numeric' });
+    $('todayBtn').hidden = selectedDate === today && formatYmd(calMonth).slice(0, 7) === today.slice(0, 7);
+
+    const statuses = new Map(); // date -> goal statuses, used for the dots
+    for (const g of goals) {
+      if (!g.due_date) continue;
+      if (!statuses.has(g.due_date)) statuses.set(g.due_date, []);
+      statuses.get(g.due_date).push(g.done ? 'done' : g.due_date < today ? 'overdue' : 'active');
+    }
+
+    const offset = (calMonth.getDay() + 6) % 7; // Mon = 0 ... Sun = 6
+    const daysInMonth = new Date(year, month + 1, 0).getDate();
+    const cellCount = Math.ceil((offset + daysInMonth) / 7) * 7;
+
+    $('calGrid').replaceChildren(...Array.from({ length: cellCount }, (_, i) => {
+      const date = new Date(year, month, 1 - offset + i);
+      const ymd = formatYmd(date);
+      // Goals are sorted with active ones first, so overdue and active dots precede done ones.
+      const dots = (statuses.get(ymd) || []).slice(0, 3).map(st => el('span', { className: `dot ${st}` }));
+      const cell = el('button', {
+        className: 'cal-day',
+        onclick: () => { selectDate(ymd); render(); },
+      }, el('span', { textContent: date.getDate() }), el('span', { className: 'cal-dots' }, ...dots));
+      cell.classList.toggle('outside', date.getMonth() !== month);
+      cell.classList.toggle('today', ymd === today);
+      cell.classList.toggle('selected', ymd === selectedDate);
+      return cell;
+    }));
+  }
+
+  function formatDayHeading(ymd) {
+    const date = parseLocalDate(ymd);
+    const full = formatDate(date, { weekday: 'long', month: 'long', day: 'numeric' });
+    const relative = { '-1': 'Yesterday', 0: 'Today', 1: 'Tomorrow' }[daysFromToday(date)];
+    return relative ? `${relative} · ${full}` : full;
   }
 
   // ---------- Render ----------
   function render() {
-    const todayYmd = formatYmd(new Date());
-    const allDone = goals.filter(g => g.done).length;
-    $('clear').hidden = !allDone;
-    $('clear').textContent = allDone ? `Clear completed (${allDone})` : 'Clear completed';
+    const doneCount = goals.filter(g => g.done).length;
+    $('clear').hidden = !doneCount;
+    $('clear').textContent = `Clear completed (${doneCount})`;
     $('exportBtn').hidden = !goals.length;
-    $('search').hidden = view !== 'list' || (goals.length < 5 && !searchQuery);
+    $('search').hidden = goals.length < 5 && !searchQuery;
 
-    if (view === 'calendar') {
-      renderCalendarView(todayYmd);
-    } else {
-      renderListView();
-    }
+    $('list').replaceChildren();
+    if (view === 'calendar') renderCalendarView();
+    else renderListView();
   }
 
   function setProgress(doneCount, totalCount, prefix = '') {
@@ -247,297 +203,176 @@
     document.querySelector('.progress').setAttribute('aria-valuenow', pct);
   }
 
-  function renderCalendarView(todayYmd) {
-    renderCalendar(todayYmd);
-    const dayGoals = goals.filter(g => g.due_date === selectedDate);
-    const dayDone = dayGoals.filter(g => g.done).length;
-    setProgress(dayDone, dayGoals.length, 'Day: ');
+  function renderCalendarView() {
+    renderCalendar();
+    $('dayHeading').textContent = formatDayHeading(selectedDate);
 
-    $('dayHeading').textContent = formatDayHeading(selectedDate, todayYmd);
+    const dayGoals = goals.filter(g => g.due_date === selectedDate);
+    setProgress(dayGoals.filter(g => g.done).length, dayGoals.length, 'Day: ');
 
     const list = $('list');
-    list.innerHTML = '';
-
-    if (dayGoals.length) {
-      dayGoals.forEach(g => list.append(renderItem(g, true)));
-    } else {
-      appendEmpty(list, 'No goals scheduled for this day.');
-    }
-
-    const undatedActive = goals.filter(g => !g.due_date && !g.done);
-    if (undatedActive.length) {
-      const wrap = document.createElement('li');
-      wrap.className = 'section-wrap';
-      const toggle = createGroupToggle('Unscheduled goals', undatedActive.length, undatedOpen, () => {
-        undatedOpen = !undatedOpen;
-        render();
-      });
-      wrap.append(toggle);
-      if (undatedOpen) {
-        const inner = document.createElement('ul');
-        appendPaginated(inner, undatedActive, 'undated');
-        wrap.append(inner);
-      }
-      list.append(wrap);
-    }
+    if (dayGoals.length) list.append(...dayGoals.map(g => renderItem(g, true)));
+    else appendEmpty(list, 'No goals scheduled for this day.');
+    appendGroup(list, 'Unscheduled goals', goals.filter(g => !g.due_date && !g.done), 'undated');
   }
 
   function renderListView() {
-    const total = goals.length;
-    const allDone = goals.filter(g => g.done).length;
-    setProgress(allDone, total);
-
     const list = $('list');
-    list.innerHTML = '';
+    const active = goals.filter(g => !g.done);
+    const done = goals.filter(g => g.done);
+    setProgress(done.length, goals.length);
 
-    if (!total) {
-      appendEmpty(list, 'No goals yet. Add your first one above.');
-      return;
+    if (!goals.length) return appendEmpty(list, 'No goals yet. Add your first one above.');
+
+    const query = searchQuery.trim().toLowerCase();
+    if (query) {
+      const matched = { all: goals, active, done }[filter]
+        .filter(g => g.text.toLowerCase().includes(query) || g.due_date?.includes(query));
+      return appendPaginated(list, matched, 'search', 'No matching goals found.');
     }
 
-    const qLower = searchQuery.trim().toLowerCase();
-    if (qLower) {
-      const matched = goals.filter(g => {
-        if (filter === 'active' && g.done) return false;
-        if (filter === 'done' && !g.done) return false;
-        return g.text.toLowerCase().includes(qLower) || (g.due_date && g.due_date.includes(qLower));
-      });
-      if (!matched.length) return appendEmpty(list, 'No matching goals found.');
-      appendPaginated(list, matched, 'search');
-      return;
-    }
+    if (filter === 'done') return appendPaginated(list, done, 'done', 'No completed goals yet.');
+    appendPaginated(list, active, 'active', filter === 'active' ? 'All caught up.' : 'All active goals completed.');
+    if (filter === 'all') appendGroup(list, 'Completed', done, 'done');
+  }
 
-    const activeGoals = goals.filter(g => !g.done);
-    const doneGoals = goals.filter(g => g.done);
-
-    if (filter === 'active') {
-      if (!activeGoals.length) return appendEmpty(list, 'All caught up.');
-      appendPaginated(list, activeGoals, 'active');
-      return;
-    }
-
-    if (filter === 'done') {
-      if (!doneGoals.length) return appendEmpty(list, 'No completed goals yet.');
-      appendPaginated(list, doneGoals, 'done');
-      return;
-    }
-
-    if (activeGoals.length) {
-      appendPaginated(list, activeGoals, 'active');
-    } else {
-      appendEmpty(list, 'All active goals completed.');
-    }
-
-    if (doneGoals.length) {
-      const wrap = document.createElement('li');
-      wrap.className = 'section-wrap';
-
-      const toggle = createGroupToggle('Completed', doneGoals.length, doneSectionOpen, () => {
-        doneSectionOpen = !doneSectionOpen;
+  // Collapsible section; hidden when there is nothing in it.
+  function appendGroup(container, title, items, key) {
+    if (!items.length) return;
+    const open = openGroups.has(key);
+    const toggle = el('button', {
+      className: 'group-toggle',
+      ariaExpanded: String(open),
+      onclick: () => {
+        if (open) openGroups.delete(key);
+        else openGroups.add(key);
         render();
-      });
-      wrap.append(toggle);
+      },
+    },
+    el('span', { className: 'group-label' }, el('span', { className: 'arrow', textContent: '▸' }), el('span', { textContent: title })),
+    el('span', { className: 'group-count', textContent: items.length }));
 
-      if (doneSectionOpen) {
-        const inner = document.createElement('ul');
-        appendPaginated(inner, doneGoals, 'done');
-        wrap.append(inner);
-      }
-      list.append(wrap);
+    const section = el('li', { className: 'section-wrap' }, toggle);
+    if (open) {
+      const inner = el('ul');
+      appendPaginated(inner, items, key);
+      section.append(inner);
     }
+    container.append(section);
   }
 
-  function createGroupToggle(title, count, expanded, onClick) {
-    const btn = document.createElement('button');
-    btn.type = 'button';
-    btn.className = 'group-toggle';
-    btn.setAttribute('aria-expanded', String(expanded));
-
-    const left = document.createElement('span');
-    left.className = 'group-label';
-    const arrow = document.createElement('span');
-    arrow.className = 'arrow';
-    arrow.textContent = '▸';
-    const text = document.createElement('span');
-    text.textContent = title;
-    left.append(arrow, text);
-
-    const right = document.createElement('span');
-    right.className = 'group-count';
-    right.textContent = count;
-
-    btn.append(left, right);
-    btn.onclick = onClick;
-    return btn;
-  }
-
-  function appendPaginated(container, items, key) {
+  function appendPaginated(container, items, key, emptyMsg = '') {
+    if (!items.length) return appendEmpty(container, emptyMsg);
     const limit = visibleLimits.get(key) || PAGE_SIZE;
-    const slice = items.slice(0, limit);
-    slice.forEach(g => container.append(renderItem(g, false)));
+    container.append(...items.slice(0, limit).map(g => renderItem(g)));
 
-    const remaining = items.length - slice.length;
+    const remaining = items.length - limit;
     if (remaining > 0) {
-      const li = document.createElement('li');
-      const more = document.createElement('button');
-      more.type = 'button';
-      more.className = 'more-btn';
-      const step = Math.min(PAGE_SIZE, remaining);
-      more.textContent = `Show ${step} more (${remaining} remaining)`;
-      more.onclick = () => {
-        visibleLimits.set(key, limit + PAGE_SIZE);
-        render();
-      };
-      li.append(more);
-      container.append(li);
+      container.append(el('li', {}, el('button', {
+        className: 'more-btn',
+        textContent: `Show ${Math.min(PAGE_SIZE, remaining)} more (${remaining} remaining)`,
+        onclick: () => { visibleLimits.set(key, limit + PAGE_SIZE); render(); },
+      })));
     }
   }
 
   function appendEmpty(container, msg) {
-    const empty = document.createElement('li');
-    empty.className = 'empty';
-    empty.textContent = msg;
-    container.append(empty);
+    container.append(el('li', { className: 'empty', textContent: msg }));
   }
 
-  function renderItem(g, hideSameDate) {
-    const li = document.createElement('li');
-    li.className = 'goal-item' + (g.done ? ' done' : '');
-
-    const cb = document.createElement('input');
-    cb.type = 'checkbox';
-    cb.className = 'check';
-    cb.checked = g.done;
-    cb.setAttribute('aria-label', 'Completed');
-    cb.onchange = async () => { await patch(g.id, { done: cb.checked }); };
-
-    const body = document.createElement('div');
-    body.className = 'body';
-    const label = document.createElement('div');
-    label.className = 'label';
-    label.textContent = g.text;
-    label.ondblclick = () => startEdit(g, body);
-    body.append(label);
+  function renderItem(g, hideDate = false) {
+    const body = el('div', { className: 'body' },
+      el('div', { className: 'label', textContent: g.text, ondblclick: () => startEdit(g, body) }));
 
     const info = dueInfo(g);
-    if (info && (!hideSameDate || info.overdue)) {
-      const meta = document.createElement('div');
-      meta.className = 'meta' + (info.overdue ? ' overdue' : '');
-      meta.textContent = hideSameDate && info.overdue ? 'Overdue' : info.text;
-      body.append(meta);
+    if (info && (!hideDate || info.overdue)) {
+      body.append(el('div', {
+        className: 'meta' + (info.overdue ? ' overdue' : ''),
+        textContent: hideDate ? 'Overdue' : info.text,
+      }));
     }
 
-    const actions = document.createElement('div');
-    actions.className = 'actions';
-
-    const editBtn = document.createElement('button');
-    editBtn.type = 'button';
-    editBtn.className = 'icon-btn edit-btn';
-    editBtn.textContent = '✎';
-    editBtn.title = 'Edit';
-    editBtn.setAttribute('aria-label', 'Edit goal');
-    editBtn.onclick = () => startEdit(g, body);
-
-    const del = document.createElement('button');
-    del.type = 'button';
-    del.className = 'icon-btn del';
-    del.textContent = '×';
-    del.title = 'Delete';
-    del.setAttribute('aria-label', 'Delete goal');
-    del.onclick = async () => {
-      const backup = { ...g };
-      try {
-        await api('/' + g.id, 'DELETE');
-        goals = goals.filter(x => x.id !== g.id);
-        render();
-        toast('Goal deleted', {
-          actionText: 'Undo',
-          duration: 5000,
-          onAction: async () => {
-            try {
-              let restored = await api('', 'POST', { text: backup.text, due_date: backup.due_date || null });
-              if (backup.done) restored = await api('/' + restored.id, 'PATCH', { done: true });
-              goals.push(restored);
-              sortGoals();
-              render();
-            } catch {}
-          },
-        });
-      } catch {}
-    };
-
-    actions.append(editBtn, del);
-    li.append(cb, body, actions);
-    return li;
+    return el('li', { className: 'goal-item' + (g.done ? ' done' : '') },
+      el('input', {
+        type: 'checkbox', className: 'check', checked: g.done, ariaLabel: 'Completed',
+        onchange: e => patch(g.id, { done: e.target.checked }),
+      }),
+      body,
+      el('div', { className: 'actions' },
+        el('button', {
+          className: 'icon-btn edit-btn', textContent: '✎', title: 'Edit', ariaLabel: 'Edit goal',
+          onclick: () => startEdit(g, body),
+        }),
+        el('button', {
+          className: 'icon-btn del', textContent: '×', title: 'Delete', ariaLabel: 'Delete goal',
+          onclick: () => removeGoal(g),
+        })));
   }
 
   function startEdit(g, body) {
     if (body.querySelector('.edit-row')) return;
-    body.innerHTML = '';
 
-    const wrap = document.createElement('div');
-    wrap.className = 'edit-row';
-
-    const input = document.createElement('input');
-    input.type = 'text';
-    input.className = 'edit';
-    input.value = g.text;
-    input.maxLength = 200;
-
-    const dateInput = document.createElement('input');
-    dateInput.type = 'date';
-    dateInput.className = 'edit-date';
-    dateInput.value = g.due_date || '';
-    dateInput.title = 'Due date';
-
-    const saveBtn = document.createElement('button');
-    saveBtn.type = 'button';
-    saveBtn.className = 'edit-save';
-    saveBtn.textContent = 'Save';
-
-    wrap.append(input, dateInput, saveBtn);
-    body.append(wrap);
+    const input = el('input', { type: 'text', className: 'edit', value: g.text, maxLength: 200, ariaLabel: 'Goal' });
+    const dateInput = el('input', { type: 'date', className: 'edit-date', value: g.due_date || '', title: 'Due date' });
+    const saveBtn = el('button', { className: 'edit-save', textContent: 'Save', onclick: () => finish(true) });
+    const row = el('div', { className: 'edit-row' }, input, dateInput, saveBtn);
+    body.replaceChildren(row);
     input.focus();
     input.select();
 
     let finished = false;
-    const finish = async save => {
+    function finish(save) {
       if (finished) return;
       finished = true;
-      const nextText = input.value.trim();
-      const nextDue = dateInput.value || null;
-      const changed = nextText !== g.text || nextDue !== (g.due_date || null);
-      if (save && nextText && changed) {
-        await patch(g.id, { text: nextText, due_date: nextDue });
-      } else {
-        render();
-      }
-    };
+      const text = input.value.trim();
+      const due = dateInput.value || null;
+      const changed = text !== g.text || due !== g.due_date;
+      if (save && text && changed) patch(g.id, { text, due_date: due });
+      else render();
+    }
 
-    saveBtn.onclick = () => finish(true);
-    wrap.onkeydown = e => {
-      if (e.key === 'Enter') { e.preventDefault(); finish(true); }
-      if (e.key === 'Escape') { e.preventDefault(); finish(false); }
+    row.onkeydown = e => {
+      if (e.key !== 'Enter' && e.key !== 'Escape') return;
+      e.preventDefault();
+      finish(e.key === 'Enter');
     };
-    wrap.addEventListener('focusout', () => {
-      setTimeout(() => {
-        if (!finished && document.body.contains(wrap) && !wrap.contains(document.activeElement)) {
-          finish(true);
-        }
-      }, 0);
-    });
+    // Save when focus leaves the row; the timeout lets the next element receive focus first.
+    row.addEventListener('focusout', () => setTimeout(() => {
+      if (row.isConnected && !row.contains(document.activeElement)) finish(true);
+    }));
+  }
+
+  // ---------- Actions ----------
+  function addGoal(goal) {
+    goals.push(goal);
+    sortGoals();
+  }
+
+  async function removeGoal(g) {
+    try {
+      await api('/' + g.id, 'DELETE');
+      goals = goals.filter(x => x.id !== g.id);
+      render();
+      toast('Goal deleted', { onUndo: () => restoreGoal(g) });
+    } catch {}
+  }
+
+  async function restoreGoal(g) {
+    try {
+      let restored = await api('', 'POST', { text: g.text, due_date: g.due_date });
+      if (g.done) restored = await api('/' + restored.id, 'PATCH', { done: true });
+      addGoal(restored);
+      render();
+    } catch {}
   }
 
   async function patch(id, data) {
     try {
       const updated = await api('/' + id, 'PATCH', data);
-      const idx = goals.findIndex(x => x.id === id);
-      if (idx !== -1) goals[idx] = updated;
+      goals = goals.map(g => (g.id === id ? updated : g));
       sortGoals();
-      render();
-    } catch {
-      render();
-    }
+    } catch {}
+    render();
   }
 
   // ---------- Events ----------
@@ -550,19 +385,11 @@
     const dueVal = $('due').value || null;
     try {
       const created = await api('', 'POST', { text, due_date: dueVal });
-      goals.push(created);
-      sortGoals();
+      addGoal(created);
       $('text').value = '';
       if (view === 'calendar') {
-        if (dueVal) {
-          selectedDate = dueVal;
-          const d = parseLocalDate(dueVal);
-          calYear = d.getFullYear();
-          calMonth = d.getMonth();
-        } else {
-          undatedOpen = true;
-        }
-        $('due').value = selectedDate;
+        if (!dueVal) openGroups.add('undated');
+        selectDate(dueVal || selectedDate);
       } else {
         $('due').value = '';
         if (filter === 'done') setFilter('all');
@@ -587,9 +414,7 @@
   $('exportBtn').onclick = () => {
     const blob = new Blob([JSON.stringify(goals, null, 2)], { type: 'application/json' });
     const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = `tickday-goals-${formatYmd(new Date())}.json`;
+    const a = el('a', { href: url, download: `tickday-goals-${formatYmd(new Date())}.json` });
     a.click();
     URL.revokeObjectURL(url);
   };
@@ -623,26 +448,9 @@
     setView(btn.dataset.view);
   };
 
-  $('prevMonth').onclick = () => {
-    calMonth--;
-    if (calMonth < 0) { calMonth = 11; calYear--; }
-    render();
-  };
-
-  $('nextMonth').onclick = () => {
-    calMonth++;
-    if (calMonth > 11) { calMonth = 0; calYear++; }
-    render();
-  };
-
-  $('todayBtn').onclick = () => {
-    const now = new Date();
-    selectedDate = formatYmd(now);
-    calYear = now.getFullYear();
-    calMonth = now.getMonth();
-    $('due').value = selectedDate;
-    render();
-  };
+  $('prevMonth').onclick = () => shiftMonth(-1);
+  $('nextMonth').onclick = () => shiftMonth(1);
+  $('todayBtn').onclick = () => { selectDate(formatYmd(new Date())); render(); };
 
   syncViewUI();
   load();
