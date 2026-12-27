@@ -4,6 +4,7 @@ const path = require('node:path');
 const net = require('node:net');
 const crypto = require('node:crypto');
 const { DatabaseSync } = require('node:sqlite');
+const rules = require('./public/goals.js');
 
 const PORT = Number(process.env.PORT) || 3000;
 const DB_PATH = path.resolve(process.env.DB_PATH || path.join(__dirname, 'goals.db'));
@@ -12,9 +13,8 @@ const APP_PASSWORD = process.env.APP_PASSWORD || '';
 const HOST = process.env.HOST || (APP_PASSWORD ? '0.0.0.0' : '127.0.0.1');
 // Enable only behind a reverse proxy: X-Forwarded-* headers can be forged by direct clients.
 const TRUST_PROXY = process.env.TRUST_PROXY === '1';
-const MAX_TEXT = 200;
-const MAX_GOALS = 50_000;
 const MAX_BODY = 10_000;
+const MAX_IMPORT_BODY = 5_000_000;
 
 // ---------- Database ----------
 fs.mkdirSync(path.dirname(DB_PATH), { recursive: true, mode: 0o700 });
@@ -37,13 +37,32 @@ const q = {
   list: db.prepare('SELECT * FROM goals'),
   count: db.prepare('SELECT COUNT(*) AS n FROM goals'),
   get: db.prepare('SELECT * FROM goals WHERE id = ?'),
-  insert: db.prepare('INSERT INTO goals (text, due_date) VALUES (?, ?)'),
-  update: db.prepare(`UPDATE goals SET text = ?, due_date = ?, done = ?,
-    done_at = CASE WHEN ? = 1 THEN COALESCE(done_at, CURRENT_TIMESTAMP) END WHERE id = ?`),
+  insert: db.prepare('INSERT INTO goals (text, due_date, done, created_at, done_at) VALUES (?, ?, ?, ?, ?)'),
+  update: db.prepare('UPDATE goals SET text = ?, due_date = ?, done = ?, done_at = ? WHERE id = ?'),
   remove: db.prepare('DELETE FROM goals WHERE id = ?'),
   clearDone: db.prepare('DELETE FROM goals WHERE done = 1'),
 };
-const toApi = r => ({ ...r, done: !!r.done });
+const fromRow = r => ({ ...r, done: !!r.done });
+const listGoals = () => q.list.all().map(fromRow);
+const getGoal = id => {
+  const row = q.get.get(id);
+  if (!row) throw new HttpError(404, 'Goal not found');
+  return fromRow(row);
+};
+const insertGoal = g => Number(q.insert.run(g.text, g.due_date, Number(g.done), g.created_at, g.done_at).lastInsertRowid);
+
+function importGoals(incoming) {
+  const fresh = rules.selectNew(listGoals(), incoming);
+  db.exec('BEGIN');
+  try {
+    fresh.forEach(insertGoal);
+    db.exec('COMMIT');
+  } catch (e) {
+    db.exec('ROLLBACK');
+    throw e;
+  }
+  return { imported: fresh.length, skipped: incoming.length - fresh.length };
+}
 
 // ---------- Security & Helpers ----------
 const SEC_HEADERS = {
@@ -154,7 +173,7 @@ const send = (res, status, data, extraHeaders = {}) => {
   res.end(JSON.stringify(data));
 };
 
-async function readBody(req) {
+async function readBody(req, maxSize = MAX_BODY) {
   const type = (req.headers['content-type'] || '').split(';')[0].trim().toLowerCase();
   if (type !== 'application/json') throw new HttpError(415, 'Content-Type must be application/json');
 
@@ -163,7 +182,7 @@ async function readBody(req) {
   // destroyOnReturn: false keeps the socket open long enough to send the 413 response.
   for await (const chunk of req.iterator({ destroyOnReturn: false })) {
     size += chunk.length;
-    if (size > MAX_BODY) throw new HttpError(413, 'Payload too large', { Connection: 'close' });
+    if (size > maxSize) throw new HttpError(413, 'Payload too large', { Connection: 'close' });
     chunks.push(chunk);
   }
 
@@ -175,66 +194,43 @@ async function readBody(req) {
   return body;
 }
 
-const cleanText = v => {
-  if (typeof v !== 'string' || !v.trim()) throw new HttpError(400, 'Goal text is required');
-  const trimmed = v.trim();
-  if (trimmed.length > MAX_TEXT) throw new HttpError(400, `Maximum ${MAX_TEXT} characters allowed`);
-  return trimmed;
-};
-
-const cleanDate = v => {
-  if (v == null || v === '') return null;
-  if (typeof v !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(v)) {
-    throw new HttpError(400, 'Invalid date format (YYYY-MM-DD)');
-  }
-  const d = new Date(`${v}T00:00:00Z`);
-  if (Number.isNaN(d.getTime()) || d.toISOString().slice(0, 10) !== v) {
-    throw new HttpError(400, 'Invalid calendar date');
-  }
-  return v;
-};
-
-const cleanDone = v => {
-  if (typeof v !== 'boolean') throw new HttpError(400, 'Field "done" must be a boolean');
-  return v ? 1 : 0;
-};
-
 // ---------- API ----------
 async function handleApi(req, res, url) {
   checkCsrf(req);
+  const { method } = req;
+
+  if (url.pathname === '/api/goals/import') {
+    if (method !== 'POST') throw new HttpError(405, 'Method not allowed');
+    const { goals } = await readBody(req, MAX_IMPORT_BODY);
+    return send(res, 200, importGoals(goals));
+  }
+
   const m = url.pathname.match(/^\/api\/goals(?:\/(\d+))?$/);
   if (!m) throw new HttpError(404, 'Not found');
-  const id = m[1] ? Number(m[1]) : null;
 
-  if (id === null) {
-    if (req.method === 'GET') return send(res, 200, q.list.all().map(toApi));
-    if (req.method === 'POST') {
-      const b = await readBody(req);
-      if (q.count.get().n >= MAX_GOALS) {
-        throw new HttpError(400, `Maximum limit of ${MAX_GOALS} goals reached`);
-      }
-      const r = q.insert.run(cleanText(b.text), cleanDate(b.due_date));
-      return send(res, 201, toApi(q.get.get(Number(r.lastInsertRowid))));
+  if (m[1] === undefined) {
+    if (method === 'GET') return send(res, 200, listGoals());
+    if (method === 'POST') {
+      const goal = rules.createGoal(await readBody(req));
+      rules.checkLimit(q.count.get().n + 1);
+      return send(res, 201, getGoal(insertGoal(goal)));
     }
-    if (req.method === 'DELETE') {
+    if (method === 'DELETE') {
       q.clearDone.run();
       return send(res, 200, { ok: true });
     }
     throw new HttpError(405, 'Method not allowed');
   }
 
-  if (req.method === 'PATCH') {
-    const b = await readBody(req);
+  const id = Number(m[1]);
+  if (method === 'PATCH') {
+    const changes = await readBody(req);
     // Read the goal only after the body has arrived: it may have changed or been deleted meanwhile.
-    const goal = q.get.get(id);
-    if (!goal) throw new HttpError(404, 'Goal not found');
-    const text = 'text' in b ? cleanText(b.text) : goal.text;
-    const due = 'due_date' in b ? cleanDate(b.due_date) : goal.due_date;
-    const done = 'done' in b ? cleanDone(b.done) : goal.done;
-    q.update.run(text, due, done, done, id);
-    return send(res, 200, toApi(q.get.get(id)));
+    const g = rules.updateGoal(getGoal(id), changes);
+    q.update.run(g.text, g.due_date, Number(g.done), g.done_at, id);
+    return send(res, 200, g);
   }
-  if (req.method === 'DELETE') {
+  if (method === 'DELETE') {
     if (!q.remove.run(id).changes) throw new HttpError(404, 'Goal not found');
     return send(res, 200, { ok: true });
   }
@@ -246,6 +242,8 @@ async function handleApi(req, res, url) {
 const STATIC = {
   '/': ['index.html', 'text/html'],
   '/style.css': ['style.css', 'text/css'],
+  '/goals.js': ['goals.js', 'text/javascript'],
+  '/storage.js': ['storage.js', 'text/javascript'],
   '/app.js': ['app.js', 'text/javascript'],
 };
 

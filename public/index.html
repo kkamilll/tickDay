@@ -4,6 +4,8 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="color-scheme" content="light dark">
+  <meta name="storage" content="server">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; img-src 'self' data:; base-uri 'none'; form-action 'self'">
   <title>tickDay</title>
   <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24'%3E%3Ccircle cx='12' cy='12' r='11' fill='%232f9e63'/%3E%3Cpath d='M7 12.5l3.2 3.2L17 9' stroke='white' stroke-width='2.5' fill='none' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E">
   <link rel="stylesheet" href="style.css">
@@ -65,9 +67,12 @@
     <footer>
       <div class="footer-left">
         <button type="button" class="link subtle" id="exportBtn" hidden title="Download JSON backup">Export JSON</button>
+        <button type="button" class="link subtle" id="importBtn" title="Restore goals from a JSON backup">Import JSON</button>
+        <input type="file" id="importFile" accept=".json,application/json" aria-label="JSON backup" hidden>
       </div>
       <button type="button" class="link danger-link" id="clear" hidden>Clear completed</button>
     </footer>
+    <p class="storage-note" id="storageNote" hidden>Goals are saved only in this browser. Export them to keep a backup.</p>
   </main>
 
   <dialog class="dialog" id="confirm" aria-labelledby="confirmTitle" aria-describedby="confirmMsg">
@@ -83,6 +88,8 @@
     <span id="toastMsg"></span>
     <button type="button" class="toast-btn" id="toastAction" hidden>Undo</button>
   </div>
+  <script src="goals.js"></script>
+  <script src="storage.js"></script>
   <script src="app.js"></script>
 </body>
 </html>

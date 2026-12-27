@@ -477,6 +477,8 @@ footer {
 .subtle:hover { color: var(--fg); }
 .danger-link:hover { color: var(--danger); }
 
+.storage-note { margin: 12px 6px 0; font-size: 12px; color: var(--muted); }
+
 .dialog {
   width: calc(100% - 32px); max-width: 360px; padding: 0; border: 0;
   background: var(--surface); color: var(--fg); border-radius: var(--radius); box-shadow: var(--shadow);

@@ -1,6 +1,10 @@
 # tickDay
 
+[![CI](https://github.com/kkamilll/tickDay/actions/workflows/ci.yml/badge.svg)](https://github.com/kkamilll/tickDay/actions/workflows/ci.yml)
+
 A simple goal tracker. Write down a goal, set a due date if you need one, and tick it off when it's done.
+
+**[Open the app](https://kkamilll.github.io/tickDay/)** (goals are saved only in your browser)
 
 ![Goal list](docs/screenshot.png)
 
@@ -10,7 +14,7 @@ A simple goal tracker. Write down a goal, set a due date if you need one, and ti
 - Goals with or without a due date, with overdue ones highlighted.
 - Filters, search and a progress bar.
 - Inline editing and undo after deleting a goal.
-- Export to a JSON file.
+- JSON export and import.
 - Light and dark theme that follows the system setting.
 
 ## Quick start
@@ -25,9 +29,22 @@ npm start
 
 Open `http://localhost:3000`. Goals are stored in a local SQLite file, `goals.db`.
 
+## Where goals are stored
+
+| Version | Storage |
+| --- | --- |
+| Local or on a server | SQLite file, shared by every device that opens the app |
+| GitHub Pages | This browser only (`localStorage`), nothing is sent anywhere |
+
+Use Export JSON and Import JSON to move goals between them.
+
+The interface talks to storage only through [public/storage.js](public/storage.js). To add another backend, such as a cloud database, write a store with the same six methods and select it in `<meta name="storage">` in `index.html`. If it connects to another domain, allow that domain in the Content Security Policy.
+
 ## Configuration
 
-Set these as environment variables.
+These apply to the server version.
+
+Set them as environment variables.
 
 | Variable | Default | Description |
 | --- | --- | --- |
@@ -49,15 +66,17 @@ Health check: `GET /health`.
 
 ```bash
 npm test
+npm run build   # static version in dist/
 ```
 
 ```
 server.js   API and static files (Node.js, node:sqlite, no dependencies)
 public/     interface (HTML, CSS, JavaScript, no framework)
+scripts/    build for GitHub Pages
 test/       tests (node:test)
 ```
 
-Planned work is listed in [TODO.md](TODO.md).
+Every push to `main` runs the tests and publishes the page. Planned work is listed in [TODO.md](TODO.md).
 
 ## Author
 

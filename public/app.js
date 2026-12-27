@@ -20,28 +20,26 @@
   const openGroups = new Set();
   const visibleLimits = new Map();
 
-  // ---------- API ----------
-  async function api(url = '', method = 'GET', body) {
+  // ---------- Storage ----------
+  const storageKind = document.querySelector('meta[name=storage]').content;
+  const store = GoalStores[storageKind]();
+
+  // Runs a storage operation and shows its error, if any. Returns whether it succeeded.
+  async function attempt(action) {
     try {
-      const res = await fetch('/api/goals' + url, {
-        method,
-        headers: body ? { 'Content-Type': 'application/json' } : {},
-        body: body && JSON.stringify(body),
-      });
-      const data = await res.json().catch(() => ({}));
-      if (!res.ok) throw new Error(data.error || 'Request failed');
-      return data;
+      await action();
+      return true;
     } catch (e) {
-      toast(e instanceof TypeError ? 'Cannot reach server' : e.message, { error: true });
-      throw e;
+      toast(e.message, { error: true });
+      return false;
     }
   }
 
   async function load() {
-    try {
-      goals = await api();
+    await attempt(async () => {
+      goals = await store.list();
       sortGoals();
-    } catch {}
+    });
     render();
   }
 
@@ -348,31 +346,39 @@
     sortGoals();
   }
 
-  async function removeGoal(g) {
-    try {
-      await api('/' + g.id, 'DELETE');
+  function removeGoal(g) {
+    return attempt(async () => {
+      await store.remove(g.id);
       goals = goals.filter(x => x.id !== g.id);
       render();
       toast('Goal deleted', { onUndo: () => restoreGoal(g) });
-    } catch {}
+    });
   }
 
-  async function restoreGoal(g) {
-    try {
-      let restored = await api('', 'POST', { text: g.text, due_date: g.due_date });
-      if (g.done) restored = await api('/' + restored.id, 'PATCH', { done: true });
-      addGoal(restored);
+  function restoreGoal({ id, ...goal }) {
+    return attempt(async () => {
+      addGoal(await store.create(goal));
       render();
-    } catch {}
+    });
   }
 
-  async function patch(id, data) {
-    try {
-      const updated = await api('/' + id, 'PATCH', data);
+  async function patch(id, fields) {
+    await attempt(async () => {
+      const updated = await store.update(id, fields);
       goals = goals.map(g => (g.id === id ? updated : g));
       sortGoals();
-    } catch {}
+    });
     render();
+  }
+
+  function importFile(file) {
+    return attempt(async () => {
+      let data;
+      try { data = JSON.parse(await file.text()); } catch { throw new Error('This is not a valid JSON file'); }
+      const { imported, skipped } = await store.importAll(data);
+      await load();
+      toast(`Imported: ${imported}` + (skipped ? `, already on the list: ${skipped}` : ''));
+    });
   }
 
   // ---------- Events ----------
@@ -383,9 +389,8 @@
     const btn = $('submit');
     btn.disabled = true;
     const dueVal = $('due').value || null;
-    try {
-      const created = await api('', 'POST', { text, due_date: dueVal });
-      addGoal(created);
+    await attempt(async () => {
+      addGoal(await store.create({ text, due_date: dueVal }));
       $('text').value = '';
       if (view === 'calendar') {
         if (!dueVal) openGroups.add('undated');
@@ -396,9 +401,8 @@
       }
       render();
       $('text').focus();
-    } catch {} finally {
-      btn.disabled = false;
-    }
+    });
+    btn.disabled = false;
   };
 
   $('clear').onclick = () => {
@@ -410,13 +414,13 @@
   $('confirmCancel').onclick = () => $('confirm').close();
   $('confirm').onclick = e => { if (e.target === e.currentTarget) e.currentTarget.close(); }; // backdrop click
 
-  $('confirmDelete').onclick = async () => {
+  $('confirmDelete').onclick = () => {
     $('confirm').close();
-    try {
-      await api('', 'DELETE');
+    return attempt(async () => {
+      await store.clearDone();
       goals = goals.filter(g => !g.done);
       render();
-    } catch {}
+    });
   };
 
   $('exportBtn').onclick = () => {
@@ -425,6 +429,13 @@
     const a = el('a', { href: url, download: `tickday-goals-${formatYmd(new Date())}.json` });
     a.click();
     URL.revokeObjectURL(url);
+  };
+
+  $('importBtn').onclick = () => $('importFile').click();
+  $('importFile').onchange = async e => {
+    const [file] = e.target.files;
+    if (file) await importFile(file);
+    e.target.value = ''; // allows choosing the same file again
   };
 
   $('search').oninput = e => {
@@ -460,6 +471,7 @@
   $('nextMonth').onclick = () => shiftMonth(1);
   $('todayBtn').onclick = () => { selectDate(formatYmd(new Date())); render(); };
 
+  $('storageNote').hidden = storageKind !== 'browser';
   syncViewUI();
   load();
 })();

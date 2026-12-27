@@ -94,6 +94,30 @@ describe('without a password', () => {
     assert.ok(!ids.includes(done.id));
   });
 
+  test('imports a backup, keeps its dates and skips duplicates', async () => {
+    const goal = { id: 999, text: 'From backup', due_date: null, done: true, created_at: '2025-01-02 03:04:05', done_at: '2025-02-03 04:05:06' };
+    const load = goals => app.request('POST', '/api/goals/import', { body: { goals } });
+    // larger than the limit for a single goal
+    const many = Array.from({ length: 300 }, (_, i) => ({ text: `Backup goal ${i}`, created_at: '2025-01-01 00:00:00' }));
+
+    assert.deepEqual((await load([goal, ...many])).body, { imported: 301, skipped: 0 });
+    assert.deepEqual((await load([goal, { text: 'New one' }])).body, { imported: 1, skipped: 1 });
+
+    const saved = (await app.request('GET', '/api/goals')).body.filter(g => g.text === 'From backup');
+    assert.equal(saved.length, 1);
+    assert.deepEqual({ ...saved[0], id: 999 }, goal);
+  });
+
+  test('rejects a backup with any invalid goal and saves nothing', async () => {
+    const count = async () => (await app.request('GET', '/api/goals')).body.length;
+    const before = await count();
+    for (const goals of [undefined, {}, [null], [{ text: 'ok' }, { text: '' }], [{ text: 'x', created_at: '2025-13-01 00:00:00' }], [{ text: 'x', done: true, done_at: '<b>' }]]) {
+      assert.equal((await app.request('POST', '/api/goals/import', { body: { goals } })).status, 400, JSON.stringify(goals));
+    }
+    assert.equal(await count(), before);
+    assert.equal((await app.request('GET', '/api/goals/import')).status, 405);
+  });
+
   // Sends a PATCH whose body arrives only after `meanwhile` has finished.
   const slowPatch = async (id, body, meanwhile) => {
     const payload = JSON.stringify(body);
@@ -159,7 +183,7 @@ describe('without a password', () => {
   });
 
   test('serves only the public files, with security headers', async () => {
-    for (const url of ['/', '/app.js', '/style.css']) {
+    for (const url of ['/', '/app.js', '/goals.js', '/storage.js', '/style.css']) {
       const res = await app.request('GET', url);
       assert.equal(res.status, 200, url);
       assert.match(res.headers['content-security-policy'], /default-src 'self'/);
