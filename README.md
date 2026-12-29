@@ -17,7 +17,7 @@ A simple goal tracker. Write down a goal, set a due date if you need one, and ti
 - JSON export and import.
 - Light and dark theme that follows the system setting.
 
-## Quick start
+## Getting started
 
 Requires [Node.js](https://nodejs.org) 22.13 or newer. There is nothing to install.
 
@@ -60,12 +60,13 @@ GitHub Pages keeps goals in the browser. For shared goals run the app on a serve
 
 Step by step: [docs/hosting.md](docs/hosting.md).
 
-## Development
+## Security
 
-```bash
-npm test
-npm run build   # static version in dist/
-```
+The password is compared in constant time and failed logins are limited. Without a password the app cannot be used under a domain name. Requests that change data are origin checked, and a Content Security Policy is enforced.
+
+## Architecture
+
+Node.js and SQLite without dependencies, frontend in plain JavaScript.
 
 ```
 server.js   API and static files (Node.js, node:sqlite, no dependencies)
@@ -74,12 +75,8 @@ scripts/    build for GitHub Pages
 test/       tests (node:test)
 ```
 
-Every push to `main` runs the tests and publishes the page. Planned work is listed in [TODO.md](TODO.md).
+Tests: `npm test`. Static version in `dist/`: `npm run build`. Every push to `main` runs the tests and publishes the page. Planned work is listed in [TODO.md](TODO.md).
 
-## Author
+## Author and license
 
-[kkamilll](https://github.com/kkamilll)
-
-## License
-
-[MIT](LICENSE)
+[Kamil](https://github.com/kkamilll). Released under the [MIT](LICENSE) license.
