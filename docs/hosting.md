@@ -1,9 +1,16 @@
 # Hosting
 
-| | GitHub Pages | Server |
-| --- | --- | --- |
-| Data | this browser only | shared, SQLite on a permanent disk |
-| Password | none | `APP_PASSWORD` |
+## Comparison
+
+| | GitHub Pages | On your computer (now) | Own server (VPS) | Render, Railway, Fly.io | Later: several servers |
+| --- | --- | --- | --- | --- | --- |
+| Database | in the browser | SQLite | SQLite | SQLite on a paid permanent disk | PostgreSQL, e.g. Neon or Supabase |
+| Where the data is | localStorage, this browser only | `goals.db` | path in `DB_PATH` | disk attached to the service | in the database service |
+| HTTPS | provided | not needed | Caddy | provided | provided |
+| Code changes | none | none | none | none | yes: the queries in `server.js` |
+| Password | none | optional | `APP_PASSWORD` | `APP_PASSWORD` | `APP_PASSWORD` |
+
+SQLite is a single file handled by the app itself, so there is no database server to install or pay for. It is enough as long as one copy of the app is running.
 
 ## GitHub Pages
 

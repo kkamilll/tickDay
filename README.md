@@ -56,7 +56,13 @@ Set them as environment variables.
 
 ## Hosting
 
-GitHub Pages keeps goals in the browser. For shared goals run the app on a server with a permanent disk, HTTPS and a strong `APP_PASSWORD`.
+| | Where | Database | What it takes |
+| --- | --- | --- | --- |
+| **Now** | GitHub Pages | in the browser | nothing, published on every `git push` |
+| **Now** | Your computer | SQLite | `npm start` |
+| **Can be** | Own server (VPS) | SQLite | Node.js, a domain, HTTPS (Caddy) and a strong `APP_PASSWORD` |
+| **Can be** | Render, Railway, Fly.io | SQLite | connect the repository, add a paid permanent disk and `APP_PASSWORD` |
+| **Later** | Several servers | PostgreSQL, e.g. Neon or Supabase | changes to the database queries |
 
 Step by step: [docs/hosting.md](docs/hosting.md).
 

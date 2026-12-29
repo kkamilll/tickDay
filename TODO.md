@@ -1,9 +1,14 @@
 # TODO
 
-## Hosting
+## Features
 
-- [ ] For shared data: deploy to a server following [docs/hosting.md](docs/hosting.md)
+- [ ] Repeating goals (daily, weekly)
+- [ ] Steps inside a goal
+- [ ] Priorities or tags with a filter
+- [ ] Phone installation and offline use (PWA) with due date reminders
 
-## Ideas
+## To improve
 
-- [ ] Optional cloud storage with sign-in (e.g. Supabase), to have the same goals on every device
+- [ ] Automatic daily database backup on the server
+
+Hosting and database: [README](README.md#hosting).
