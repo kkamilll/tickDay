@@ -54,13 +54,11 @@ Set them as environment variables.
 | `APP_PASSWORD` | none | Access password (any username works) |
 | `TRUST_PROXY` | off | Set to `1` only when running behind a reverse proxy |
 
-## Deployment
+## Hosting
 
-1. Set a strong `APP_PASSWORD`. Without one, the app does not work under a domain name.
-2. Serve it only over HTTPS, behind a reverse proxy or on a hosting platform, and set `TRUST_PROXY=1`.
-3. Point `DB_PATH` to persistent storage.
+GitHub Pages keeps goals in the browser. For shared goals run the app on a server with a permanent disk, HTTPS and a strong `APP_PASSWORD`.
 
-Health check: `GET /health`.
+Step by step: [docs/hosting.md](docs/hosting.md).
 
 ## Development
 
